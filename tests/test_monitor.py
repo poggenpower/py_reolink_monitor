@@ -15,7 +15,6 @@ from reolink_monitor.monitor import (
     _FILE_INFO_PAGE_SIZE,
     BatteryMonitor,
     RecentRecording,
-    _pin_udp_port,
 )
 
 
@@ -185,32 +184,113 @@ def configured_monitor(host: FakeHost) -> tuple[BatteryMonitor, FakePublisher]:
     return monitor, publisher
 
 
-def test_udp_connection_uses_each_camera_fixed_local_port(monkeypatch):
-    import reolink_aio.baichuan.baichuan as bc_module
+@pytest.mark.asyncio
+async def test_installed_package_supports_udp_port_and_wake():
+    from reolink_aio.api import Host
+    from reolink_aio.enums import ConnectionEnum
 
-    class FakeUdpConnection:
-        def __init__(self, host, port=0, *args, **kwargs):
-            self.host = host
-            self.port = port
+    host = Host(
+        "192.0.2.10", "admin", "x", uid="CAMERA_UID", bc_only=True,
+        bc_connection=ConnectionEnum.udp, bc_udp_local_port=44230,
+    )
+    try:
+        assert host.baichuan.udp_local_port == 44230
+        assert callable(host.wake_udp_camera)
+    finally:
+        await host.logout()
 
-    monkeypatch.setattr(bc_module, "BaichuanUdpConnection", FakeUdpConnection)
-    monkeypatch.setattr(monitor_module, "_UDP_CONNECTION_PATCHED", False)
 
-    _pin_udp_port()
-    patched_class = bc_module.BaichuanUdpConnection
-    _pin_udp_port()
-    assert bc_module.BaichuanUdpConnection is patched_class
+@pytest.mark.asyncio
+async def test_udp_host_receives_fixed_port_and_wakes_before_login():
+    from reolink_aio.enums import ConnectionEnum
 
-    ports = []
-    for configured_port in (44230, 44231):
-        token = monitor_module._UDP_LOCAL_PORT.set(configured_port)
-        try:
-            ports.append(bc_module.BaichuanUdpConnection("camera", 0).port)
-        finally:
-            monitor_module._UDP_LOCAL_PORT.reset(token)
+    events = []
+    hosts = []
 
-    assert ports == [44230, 44231]
-    assert bc_module.BaichuanUdpConnection("camera", 12345).port == 12345
+    class WakeHost(FakeHost):
+        async def wake_udp_camera(self):
+            events.append("wake")
+            return object()
+
+        async def get_host_data(self):
+            events.append("login")
+
+    def factory(host, username, password, *, port, **kwargs):
+        hosts.append(kwargs)
+        return WakeHost()
+
+    monitor, _ = configured_monitor(FakeHost())
+    monitor._host_factory = factory
+    for local_port in (44230, 44231):
+        camera = CameraConfig(
+            name="Garden", host="192.0.2.10", username="admin", password="x",
+            uid="CAMERA_UID", use_udp=True, udp_local_port=local_port, retry_attempts=1,
+        )
+        await monitor._connect_camera(camera)
+
+    assert [host["bc_udp_local_port"] for host in hosts] == [44230, 44231]
+    assert all(host["bc_connection"] == ConnectionEnum.udp for host in hosts)
+    assert all(host["bc_only"] and host["uid"] == "CAMERA_UID" for host in hosts)
+    assert events == ["wake", "login", "wake", "login"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("uid,wake_reply", [(None, None), ("CAMERA_UID", None)])
+async def test_udp_connects_when_wake_is_skipped_or_unanswered(uid, wake_reply):
+    events = []
+
+    class WakeHost(FakeHost):
+        async def wake_udp_camera(self):
+            events.append("wake")
+            return wake_reply
+
+        async def get_host_data(self):
+            events.append("login")
+
+    monitor, _ = configured_monitor(FakeHost())
+    monitor._host_factory = lambda *args, **kwargs: WakeHost()
+    camera = CameraConfig(
+        name="Garden", host="192.0.2.10", username="admin", password="x",
+        uid=uid, use_udp=True, retry_attempts=1,
+    )
+    await monitor._connect_camera(camera)
+    assert events == (["wake", "login"] if uid else ["login"])
+
+
+@pytest.mark.asyncio
+async def test_udp_rejects_factory_without_fixed_port_support():
+    monitor, _ = configured_monitor(FakeHost())
+    camera = CameraConfig(
+        name="Garden", host="192.0.2.10", username="admin", password="x",
+        use_udp=True, retry_attempts=1,
+    )
+    with pytest.raises(RuntimeError, match="does not support bc_udp_local_port"):
+        await monitor._connect_camera(camera)
+
+
+@pytest.mark.asyncio
+async def test_wake_is_retried_after_error():
+    events = []
+
+    class WakeHost(FakeHost):
+        async def wake_udp_camera(self):
+            events.append("wake")
+            if events == ["wake"]:
+                raise OSError("port unavailable")
+            return object()
+
+        async def get_host_data(self):
+            events.append("login")
+
+    monitor, _ = configured_monitor(FakeHost())
+    host = WakeHost()
+    monitor._host_factory = lambda *args, **kwargs: host
+    camera = CameraConfig(
+        name="Garden", host="192.0.2.10", username="admin", password="x",
+        uid="CAMERA_UID", use_udp=True, retry_attempts=2, retry_wait_seconds=0,
+    )
+    assert await monitor._connect_camera(camera) is host
+    assert events == ["wake", "wake", "login"]
 
 
 @pytest.mark.asyncio

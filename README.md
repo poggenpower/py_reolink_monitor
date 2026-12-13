@@ -1,6 +1,6 @@
 # Reolink Monitor
 
-Monitor Reolink cameras through [`reolink-aio`](https://github.com/starkillerOG/reolink_aio) and publish battery percentage, charging status, and recent recordings to MQTT. Home Assistant entities are created through MQTT discovery.
+Monitor Reolink cameras through a [patched `reolink-aio` version](https://github.com/poggenpower/reolink_aio/tree/feat/baichuan-udp-local-port) and publish battery percentage, charging status, and recent recordings to MQTT. The dependency is pinned to a specific commit; installing it requires access to GitHub. Home Assistant entities are created through MQTT discovery.
 
 ## Run in the dev container
 
@@ -60,7 +60,7 @@ Debug logs are written to standard error, leaving stdout JSON Lines usable for p
 
 ## Configuration
 
-Each camera entry has a required `name`, `host`, `username`, and `password`, plus optional `port` (default `9000`) and `channel` (default `0`). Set `udp: true` to use Baichuan UDP; its local port is fixed at `udp_local_port` (default `44230`, range `1`–`65535`). Configure a different fixed port for each camera if their UDP connections need to coexist. The MQTT section requires a broker `host`; its port defaults to `1883`. Set `mqtt.tls: true` to use TLS with normal certificate and hostname validation. Optionally set `mqtt.ca_cert` to a PEM CA certificate or `mqtt.server_cert` to a PEM broker certificate to validate against that certificate instead of the system trust store; paths are relative to `config.yaml` unless absolute. The two certificate options are mutually exclusive. The `--mqtt-insecure` (or `--insecure`) CLI switch enables TLS while disabling broker certificate and hostname validation; use it only for troubleshooting or brokers with an otherwise untrusted certificate. Polling defaults to every 300 seconds. `recent_recordings_lookback_minutes` controls the recent-recordings window in minutes and defaults to 1440 (24 hours). `recent_recordings_types` optionally limits results to `person`, `other`, `vehicle`, and/or `animal`; an empty list (the default) includes all types. The sensor state reports the total matching count, while its attributes contain details for at most 10 clips. `${VARIABLE}` references in YAML are resolved from the process environment and missing variables fail with an error.
+Each camera entry has a required `name`, `host`, `username`, and `password`, plus optional `port` (default `9000`) and `channel` (default `0`). Set `udp: true` to use Baichuan UDP; its local port is fixed at `udp_local_port` (default `44230`, range `1`–`65535`). Configure a different fixed port for each camera if their UDP connections need to coexist. For UDP battery cameras, set `uid` to the exact camera UID; the monitor uses it to send the package's wake probe before each connection attempt. Without a UID, it skips the wake probe and attempts to connect directly. The default wake probe is unicast and can add up to 15 seconds to each attempt, independently of `connection_timeout_seconds`. The MQTT section requires a broker `host`; its port defaults to `1883`. Set `mqtt.tls: true` to use TLS with normal certificate and hostname validation. Optionally set `mqtt.ca_cert` to a PEM CA certificate or `mqtt.server_cert` to a PEM broker certificate to validate against that certificate instead of the system trust store; paths are relative to `config.yaml` unless absolute. The two certificate options are mutually exclusive. The `--mqtt-insecure` (or `--insecure`) CLI switch enables TLS while disabling broker certificate and hostname validation; use it only for troubleshooting or brokers with an otherwise untrusted certificate. Polling defaults to every 300 seconds. `recent_recordings_lookback_minutes` controls the recent-recordings window in minutes and defaults to 1440 (24 hours). `recent_recordings_types` optionally limits results to `person`, `other`, `vehicle`, and/or `animal`; an empty list (the default) includes all types. The sensor state reports the total matching count, while its attributes contain details for at most 10 clips. `${VARIABLE}` references in YAML are resolved from the process environment and missing variables fail with an error.
 
 For local execution, install the project and development dependencies and start the module:
 
@@ -69,6 +69,12 @@ python -m pip install -e '.[dev]'
 cp .env.example .env
 cp config.example.yaml config.yaml
 python -m reolink_monitor --config config.yaml
+```
+
+If an upstream `reolink-aio` with the same version is already installed, pip may leave it in place. Replace it explicitly before installing the project:
+
+```sh
+python -m pip install --force-reinstall --no-deps 'https://github.com/poggenpower/reolink_aio/archive/6f2d5484617fbedb8e8af3de4ac29b30ccf737dc.tar.gz'
 ```
 
 Add `--mode stdout` to the final command to run without an MQTT broker.

@@ -7,7 +7,6 @@ import inspect
 import json
 import logging
 import re
-from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta, timezone, tzinfo
 from typing import Protocol
@@ -23,8 +22,6 @@ from .config import RECENT_RECORDING_TYPES, AppConfig, CameraConfig
 
 _LOGGER = logging.getLogger(__name__)
 _BATTERY_STATUS = {0: "discharging", 1: "charging", 2: "charged"}
-_UDP_LOCAL_PORT: ContextVar[int | None] = ContextVar("baichuan_udp_local_port", default=None)
-_UDP_CONNECTION_PATCHED = False
 _RECENT_RECORDING_LIMIT = 10
 _RECORDING_STREAM = "main"
 _BRIDGE_IDENTIFIER = "reolink_monitor_bridge"
@@ -79,6 +76,8 @@ class BaichuanApi(Protocol):
 
 class CameraHost(Protocol):
     baichuan: BaichuanApi
+
+    async def wake_udp_camera(self) -> object | None: ...
 
     async def get_host_data(self) -> None: ...
 
@@ -344,25 +343,6 @@ def _reported_value(value: str) -> str | None:
 
 def _slug(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", value.lower()).strip("_")
-
-
-def _pin_udp_port() -> None:
-    global _UDP_CONNECTION_PATCHED
-    if _UDP_CONNECTION_PATCHED:
-        return
-    import reolink_aio.baichuan.baichuan as bc_module
-
-    base = bc_module.BaichuanUdpConnection
-
-    class FixedPortUdpConnection(base):  # type: ignore[misc, valid-type]
-        def __init__(self, host, port=0, *args, **kwargs):
-            local_port = _UDP_LOCAL_PORT.get()
-            super().__init__(
-                host, port if local_port is None else local_port, *args, **kwargs
-            )
-
-    bc_module.BaichuanUdpConnection = FixedPortUdpConnection
-    _UDP_CONNECTION_PATCHED = True
 
 
 class BatteryMonitor:
@@ -768,7 +748,7 @@ class BatteryMonitor:
         if camera.use_udp:
             kwargs["bc_connection"] = ConnectionEnum.udp
             kwargs["bc_only"] = True
-            _pin_udp_port()
+            kwargs["bc_udp_local_port"] = camera.udp_local_port
         elif camera.uid:
             kwargs["bc_only"] = True
 
@@ -781,6 +761,11 @@ class BatteryMonitor:
         for key, value in kwargs.items():
             if accepts_var_kwargs or key in signature.parameters:
                 factory_kwargs[key] = value
+        if camera.use_udp and "bc_udp_local_port" not in factory_kwargs:
+            raise RuntimeError(
+                "The installed reolink-aio does not support bc_udp_local_port; "
+                "install the patched dependency"
+            )
         host = self._host_factory(
             camera.host,
             camera.username,
@@ -798,16 +783,13 @@ class BatteryMonitor:
                     attempt,
                     camera.retry_attempts,
                 )
-                token = (
-                    _UDP_LOCAL_PORT.set(camera.udp_local_port) if camera.use_udp else None
+                if camera.use_udp and camera.uid:
+                    _LOGGER.info("Waking %s over UDP", camera.name)
+                    if await host.wake_udp_camera() is None:
+                        _LOGGER.warning("%s did not answer the UDP wake probe; trying login", camera.name)
+                await asyncio.wait_for(
+                    host.get_host_data(), timeout=camera.connection_timeout_seconds
                 )
-                try:
-                    await asyncio.wait_for(
-                        host.get_host_data(), timeout=camera.connection_timeout_seconds
-                    )
-                finally:
-                    if token is not None:
-                        _UDP_LOCAL_PORT.reset(token)
                 return host
             except (ReolinkError, TimeoutError, OSError) as err:
                 last_error = err

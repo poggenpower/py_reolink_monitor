@@ -27,5 +27,7 @@ cameras:
     port: 9000
     channel: 0
     # Enable Baichuan UDP with a fixed local port (1-65535).
+    # Set the exact camera UID to wake sleeping battery cameras before connecting.
+    # uid: "${CAMERA_UID}"
     # udp: true
     # udp_local_port: 44230
