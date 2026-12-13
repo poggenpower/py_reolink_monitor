@@ -27,7 +27,15 @@ base="${BASE_SHA:-}"
 head="${HEAD_SHA:?HEAD_SHA must be set}"
 
 if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
-    commits="$head"
+    if [[ -n "${DEFAULT_BRANCH_REF:-}" ]]; then
+        base="$(git merge-base "$DEFAULT_BRANCH_REF" "$head")" || {
+            printf 'Cannot find a common ancestor with %s\n' "$DEFAULT_BRANCH_REF" >&2
+            exit 1
+        }
+        commits="$base..$head"
+    else
+        commits="$head"
+    fi
 else
     commits="$base..$head"
 fi
